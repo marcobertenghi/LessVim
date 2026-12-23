@@ -143,10 +143,10 @@ or alternate Lua configuration is needed.
 
 ## Install on another machine
 
-Clone this repository into Neovim's configuration directory. 
+Clone this repository directly into Neovim's configuration directory.
 
 ```sh
-git clone https://github.com/marcobertenghi/lessvim.git "${XDG_CONFIG_HOME:-$HOME/.config}/nvim"
+git clone https://github.com/marcobertenghi/LessVim.git "${XDG_CONFIG_HOME:-$HOME/.config}/nvim"
 ```
 
 If that destination already exists, move your current configuration to a
@@ -157,11 +157,62 @@ backup before cloning. On Windows, use Neovim's configuration directory
 
 1. Open `nvim` — vim.pack asks to install the plugins; press `a` to accept all.
 2. Treesitter parsers compile in the background on first run.
-3. Open a `.py` file: you should get diagnostics, hover (`K`), completion as
-   you type, and ruff import-sorting + formatting on save.
+3. Open a `.py` or `.pyi` file. Once the servers attach, you should get
+   diagnostics, hover (`K`), completion, and Ruff import sorting and
+   formatting on save.
 
 `nvim` and `nvim file.conf` start without the file tree. `nvim directory/`
 opens that directory in the tree; `<leader>e` toggles it whenever needed.
+
+## Keep existing machines in sync
+
+[LessVim on GitHub](https://github.com/marcobertenghi/LessVim) is the source
+of truth. Each machine runs a checkout of `main`. Git syncs the Lua files
+and plugin revisions. Each machine maintains its own executables, compiled
+parsers, plugin installations and editor state.
+
+### Pull the shared configuration
+
+Close Neovim before pulling so an old session cannot write a stale lockfile.
+Run these commands in a terminal before making changes or after pushing from
+another machine.
+
+```sh
+cd "${XDG_CONFIG_HOME:-$HOME/.config}/nvim"
+git fetch origin
+git status --short --branch
+```
+
+Check that `main` tracks `origin/main`. If there are local changes or commits
+ahead of GitHub, review and preserve them first. With a clean checkout, run
+`git pull --ff-only`. If Git reports divergent histories, inspect
+`git log --oneline --left-right HEAD...origin/main` before reconciling them.
+
+Start Neovim again. If `nvim-pack-lock.json` changed or the installed plugins
+have drifted, let new plugins install, then align the existing plugins with
+the committed revisions.
+
+```vim
+:lua vim.pack.update(nil, { target = 'lockfile' })
+```
+
+Neovim 0.13+ also accepts `:packupdate ++lockfile`. Review the proposed
+changes, confirm with `:write` if needed, then restart Neovim. For plugins
+removed upstream, check `:checkhealth vim.pack` and remove only the retired
+plugins with `vim.pack.del`. Check `git status --short` afterwards.
+
+### Publish a change or upgrade
+
+Make intentional upgrades on one machine using the commands below.
+Plain `vim.pack.update()` looks for **newer versions**. Use the lockfile
+command above for routine synchronization. Test the change, review
+`git diff`, stage the intended files (including any updated lockfile),
+commit and run `git push origin main`. Pull on the other computers.
+
+If an upgrade breaks editing, revert the upgrade commit with
+`git revert <commit>` on a clean branch. Restart Neovim and run the
+lockfile command to restore the previous revisions. Test the recovery,
+push the revert and sync the other machines.
 
 ## Plugin management
 
@@ -288,26 +339,42 @@ keys live in `lua/plugins/completion.lua`.
 
 ## Python tooling notes
 
+### Indentation
+
+Python uses Neovim's built-in `python#GetIndent()` with four-space indentation.
+Tree-sitter provides highlighting and folds. After Tree-sitter starts,
+`lua/plugins/treesitter.lua` restores the Python syntax groups that the
+indenter uses to ignore brackets inside strings and comments.
+
+To check this, put `label = "example("` above `class Example:` in a scratch
+Python file. Press Enter after the colon. The class body should start at
+four spaces and the body of a method inside it at eight. If indentation
+looks wrong, check `:verbose setlocal syntax? indentexpr? shiftwidth?`.
+
+### Language servers and saving
+
 - **basedpyright** does type checking, hover, go-to-definition, completion.
   Strictness is set in `lsp/basedpyright.lua` (`standard`).
-- **ruff** lints, sorts imports, and formats; the last two run automatically
-  on save (`lua/plugins/lsp.lua`). Configure rules per project in
-  `pyproject.toml`.
-- Import sorting is ruff's `source.organizeImports.ruff` code action, applied
-  via a synchronous LSP request before the formatter runs. It only does
-  something when the isort rules are selected for the project:
+- **Ruff** lints Python. On save, `lua/plugins/lsp.lua` requests
+  `source.organizeImports.ruff` and then formats the resulting `.py` or `.pyi`
+  buffer. Both operations finish before the write. If Ruff is absent, saving
+  proceeds normally. Request errors and timeouts produce a warning and
+  the write can still proceed with any successful edits.
+- Run **`:RuffSaveToggle`** in a Python buffer to pause both save actions.
+  Run it again to resume. This affects only that buffer until it is wiped.
+  Diagnostics and manual code actions stay available.
+- The explicit organize-imports action can sort imports even when the
+  `I001` lint diagnostic is disabled. To also report unsorted imports, enable
+  the `I` rules in the project's `pyproject.toml` as shown below.
 
   ```toml
   # pyproject.toml
   [tool.ruff.lint]
-  select = ["E", "F", "I"]   # "I" = isort, the rule behind I001
+  extend-select = ["I"]
   ```
 
-  Without `"I"`, ruff never reports "Import block is un-sorted or
-  un-formatted" and the code action is a no-op.
-- Not enabled on save: `source.fixAll.ruff`, which applies every safe autofix
-  including *deleting* imports you haven't referenced yet. Run it manually
-  with `gra` (code action) if you want it.
+- The save hook leaves `source.fixAll.ruff` to manual code actions (`gra`).
+  That action can delete imports you haven't referenced yet.
 
 ## License
 

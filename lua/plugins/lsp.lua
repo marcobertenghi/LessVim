@@ -22,59 +22,65 @@ vim.api.nvim_create_autocmd('LspAttach', {
   end,
 })
 
--- Run one of ruff's "source" code actions and apply the resulting edit.
---
--- vim.lsp.buf.code_action() is asynchronous, so calling it from BufWritePre
--- races the write and usually loses. Instead we issue the request
--- synchronously against the ruff client and apply the workspace edit
--- ourselves, which is guaranteed to land before the buffer hits disk.
---
--- Useful kinds: 'source.organizeImports.ruff' (isort), 'source.fixAll.ruff'
--- (every safe autofix -- note this also *deletes* imports you aren't using
--- yet, which is why it isn't wired into save below).
-local function ruff_source_action(bufnr, kind, timeout_ms)
-  local client = vim.lsp.get_clients({ bufnr = bufnr, name = 'ruff' })[1]
-  if not client then return end
+-- Keep the override local to this buffer, including across LSP restarts.
+vim.api.nvim_create_autocmd('FileType', {
+  pattern = 'python',
+  callback = function(args)
+    vim.api.nvim_buf_create_user_command(args.buf, 'RuffSaveToggle', function()
+      vim.b.ruff_save_disabled = not vim.b.ruff_save_disabled
+      local state = vim.b.ruff_save_disabled and 'disabled' or 'enabled'
+      vim.notify('Ruff import sorting and formatting on save ' .. state .. ' for this buffer')
+    end, { desc = 'Toggle Ruff import sorting and formatting on save' })
+  end,
+})
 
-  local params = {
+-- BufWritePre must wait for both edits. A null result means no changes,
+-- whereas request_sync can report failures either locally or via the server.
+local function ruff_request(client, bufnr, method, params)
+  local reply, err = client:request_sync(method, params, 1000, bufnr)
+  if not reply or reply.err then
+    local reason = reply and reply.err.message or err or 'request failed'
+    vim.notify(('Ruff %s: %s'):format(method, reason), vim.log.levels.WARN)
+    return
+  end
+  return reply.result
+end
+
+local function organize_imports(client, bufnr)
+  -- Request only organizeImports. fixAll can remove imports still being written.
+  local actions = ruff_request(client, bufnr, 'textDocument/codeAction', {
     textDocument = vim.lsp.util.make_text_document_params(bufnr),
-    -- source.* actions apply document-wide; the range is required but ignored
     range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-    context = { only = { kind }, diagnostics = {} },
-  }
-
-  local res = client:request_sync('textDocument/codeAction', params, timeout_ms or 1000, bufnr)
-  if not res or res.err or not res.result then return end
-
-  for _, action in ipairs(res.result) do
-    -- Some servers return the action without its edit; resolve it first.
+    context = { only = { 'source.organizeImports.ruff' }, diagnostics = {} },
+  })
+  for _, action in ipairs(actions or {}) do
     if not action.edit and action.data then
-      local resolved = client:request_sync('codeAction/resolve', action, timeout_ms or 1000, bufnr)
-      if resolved and not resolved.err and resolved.result then
-        action = resolved.result
-      end
+      action = ruff_request(client, bufnr, 'codeAction/resolve', action)
     end
-    if action.edit then
+    if action and action.edit then
       vim.lsp.util.apply_workspace_edit(action.edit, client.offset_encoding)
     end
   end
 end
 
--- On save: sort imports (fixes ruff's "Import block is un-sorted or
--- un-formatted", rule I001), then format. Order matters -- the formatter
--- tidies up whatever the import sort produced.
--- Requires the isort rules to be selected in the project's ruff config, e.g.
---   [tool.ruff.lint]
---   select = ["E", "F", "I"]
--- Comment out this autocmd to disable both.
 vim.api.nvim_create_autocmd('BufWritePre', {
-  pattern = '*.py',
+  pattern = { '*.py', '*.pyi' },
   callback = function(args)
-    ruff_source_action(args.buf, 'source.organizeImports.ruff')
-    vim.lsp.buf.format({
-      bufnr = args.buf,
-      filter = function(c) return c.name == 'ruff' end,
-    })
+    if vim.b[args.buf].ruff_save_disabled then return end
+    local client = vim.lsp.get_clients({ bufnr = args.buf, name = 'ruff' })[1]
+    if not client then return end
+
+    -- Format the updated document after import sorting, even with I001 disabled.
+    if client:supports_method('textDocument/codeAction', args.buf) then
+      organize_imports(client, args.buf)
+    end
+    if client:supports_method('textDocument/formatting', args.buf) then
+      local params = vim.lsp.util.make_formatting_params()
+      local edits = ruff_request(client, args.buf, 'textDocument/formatting', params)
+      if edits then
+        vim.lsp.util.apply_text_edits(edits, args.buf, client.offset_encoding)
+      end
+    end
   end,
 })
 

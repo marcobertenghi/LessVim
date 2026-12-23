@@ -33,6 +33,13 @@ vim.api.nvim_create_autocmd({ 'FileType', 'BufWinEnter' }, {
   group = vim.api.nvim_create_augroup('ConfigTreesitter', { clear = true }),
   callback = function(ev)
     pcall(vim.treesitter.start, ev.buf)
+    -- Tree-sitter clears 'syntax', but python#GetIndent() uses syntax groups
+    -- to skip brackets in strings and comments when looking for open pairs.
+    local bo = vim.bo[ev.buf]
+    if bo.filetype == 'python' and bo.syntax == '' then
+      bo.syntax = 'python'
+    end
+
     if ev.buf ~= vim.api.nvim_get_current_buf() or vim.wo.diff then return end
 
     local ok, parser = pcall(vim.treesitter.get_parser, ev.buf)
