@@ -322,7 +322,19 @@ still offers `some_variable` if that name is available from basedpyright.
 | `<Down>` / `<Up>` | next / previous suggestion |
 | `<C-y>` | accept selected suggestion, or the first if none is selected |
 | `<C-e>` | dismiss suggestions |
-| `<C-Space>` | open suggestions; when open, toggle documentation |
+| `<C-Space>` | open suggestions or toggle documentation for the selected suggestion |
+| `<C-d>` / `<C-u>` | scroll the documentation popup down / up |
+
+Select a suggestion with `<C-n>`, then press `<C-Space>` to read its
+documentation. Scrolling keeps the suggestion selected and leaves your
+text untouched. When the documentation popup is closed, `<C-d>` decreases
+indentation and `<C-u>` deletes back to the start of the insertion or line,
+even when the suggestions menu is open.
+
+For Python, `lsp/basedpyright.lua` disables `applyKindSupport` so basedpyright
+sends the full context for each suggestion. Blink v1 needs this to retrieve
+documentation when the server would otherwise split that context between
+the completion list and individual suggestions.
 
 Browsing suggestions does not insert text; acceptance is explicit. Tab keeps
 its indentation behaviour, Enter keeps its newline behaviour, and Markdown's
